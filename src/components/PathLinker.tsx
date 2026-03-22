@@ -1,4 +1,6 @@
-import { useState, useEffect, useCallback, useRef, Fragment } from 'react'
+import { useState, useEffect, useCallback, useRef, Fragment, useMemo } from 'react'
+import ReactMarkdown from 'react-markdown'
+import remarkGfm from 'remark-gfm'
 import hljs from 'highlight.js/lib/core'
 import 'highlight.js/styles/vs2015.css'
 // Register only the languages we actually use (saves ~800KB vs full highlight.js)
@@ -405,48 +407,90 @@ export function LinkedText({ text }: LinkedTextProps) {
     setPreviewPath(path)
   }, [])
 
-  const handleUrl = useCallback((url: string, e: React.MouseEvent) => {
+  const handleUrl = useCallback((url: string, e: React.MouseEvent | React.KeyboardEvent) => {
     e.preventDefault()
     e.stopPropagation()
     window.electronAPI.shell.openExternal(url)
   }, [])
 
+  const markdownComponents: any = useMemo(() => ({
+    a: ({ href, children }: { href?: string; children: React.ReactNode }) => {
+      if (!href) return <span>{children}</span>
+
+      // Check if it's an absolute path
+      PATH_RE.lastIndex = 0
+      if (PATH_RE.test(href)) {
+        return (
+          <span
+            className="path-link"
+            onClick={(e) => { e.stopPropagation(); handleClick(href) }}
+            title={`Click to preview: ${href}`}
+          >
+            {children}
+          </span>
+        )
+      }
+
+      return (
+        <a
+          className="path-link url-link"
+          href={href}
+          onClick={(e) => handleUrl(href, e)}
+          title={href}
+        >
+          {children}
+        </a>
+      )
+    },
+    code: ({ inline, className, children, ...props }: { inline?: boolean; className?: string; children: React.ReactNode }) => {
+      const match = /language-(\w+)/.exec(className || '')
+      const codeStr = String(children).replace(/\n$/, '')
+
+      if (!inline && match) {
+        return (
+          <HighlightedCode
+            code={codeStr}
+            ext={match[1]}
+            className="claude-markdown-code-block"
+          />
+        )
+      }
+
+      return (
+        <code className={className} {...props}>
+          {children}
+        </code>
+      )
+    }
+  }), [handleClick, handleUrl])
+
   if (typeof text !== 'string') return <>{text}</>
 
-  const tokens = tokenize(text)
-  if (tokens.length === 1 && tokens[0].type === 'text') return <>{text}</>
+  // Pre-process text to identify absolute paths and bare URLs that are NOT already in markdown links
+  // and wrap them in markdown link syntax for ReactMarkdown to pick up.
+  // We use tokenize() because it already handles the complexity of avoiding overlaps.
+  const processedText = useMemo(() => {
+    const tokens = tokenize(text)
+    return tokens.map(token => {
+      if (token.type === 'path' || token.type === 'url') {
+        return `[${token.text}](${token.text})`
+      }
+      if (token.type === 'mdlink') {
+        return `[${token.text}](${token.href})`
+      }
+      return token.text
+    }).join('')
+  }, [text])
 
   return (
     <>
-      {tokens.map((token, i) => {
-        if (token.type === 'path') {
-          return (
-            <span
-              key={i}
-              className="path-link"
-              onClick={(e) => { e.stopPropagation(); handleClick(token.text) }}
-              title={`Click to preview: ${token.text}`}
-            >
-              {token.text}
-            </span>
-          )
-        }
-        if (token.type === 'url') {
-          return (
-            <a key={i} className="path-link url-link" href={token.href} onClick={(e) => handleUrl(token.href!, e)} title={token.href}>
-              {token.text}
-            </a>
-          )
-        }
-        if (token.type === 'mdlink') {
-          return (
-            <a key={i} className="path-link url-link" href={token.href} onClick={(e) => handleUrl(token.href!, e)} title={token.href}>
-              {token.text}
-            </a>
-          )
-        }
-        return <Fragment key={i}>{token.text}</Fragment>
-      })}
+      <ReactMarkdown
+        remarkPlugins={[remarkGfm]}
+        components={markdownComponents as any}
+        className="claude-markdown"
+      >
+        {processedText}
+      </ReactMarkdown>
       {previewPath && (
         <FilePreviewModal
           filePath={previewPath}
